@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TG Code Runner - TiDB</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #061026;
+      color: #ffffff;
+      padding: 16px;
+      margin: 0;
+    }
+    .card {
+      background: #0b2c5c;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+      border: 1px solid #0099ff55;
+    }
+    h2 { margin-top: 0; font-size: 1.15rem; color: #00d4ff; }
+    input[type="file"], select, button {
+      width: 100%;
+      padding: 10px;
+      margin-top: 10px;
+      border-radius: 8px;
+      border: 1px solid #0099ff66;
+      background: #061026;
+      color: #fff;
+      font-size: 1rem;
+      box-sizing: border-box;
+    }
+    button {
+      background: #0099ff;
+      border: none;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button.danger {
+      background: #c0392b;
+      margin-top: 8px;
+    }
+    button:disabled { background: #3b4b63; }
+    pre {
+      background: #030914;
+      padding: 12px;
+      border-radius: 8px;
+      overflow-x: auto;
+      direction: ltr;
+      text-align: left;
+      min-height: 80px;
+      white-space: pre-wrap;
+      border: 1px solid #0099ff33;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>1. رفع مشروع جديد (ملف ZIP)</h2>
+    <input type="file" id="zipInput" accept=".zip" />
+    <button id="uploadBtn" onclick="uploadZip()">رفع وحفظ في القاعدة</button>
+  </div>
+
+  <div class="card">
+    <h2>2. المشاريع المحفوظة</h2>
+    <select id="projectSelect" onchange="loadProjectFiles()">
+      <option value="">-- اختر مشروعاً --</option>
+    </select>
+    <button class="danger" id="deleteBtn" style="display:none;" onclick="deleteCurrentProject()">حذف المشروع المحدد</button>
+  </div>
+
+  <div class="card" id="runCard" style="display:none;">
+    <h2>3. اختيار ملف التشغيل</h2>
+    <select id="fileSelect"></select>
+    <button id="runBtn" onclick="runCode()">تشغيل الكود</button>
+  </div>
+
+  <div class="card">
+    <h2>المخرجات (Logs)</h2>
+    <pre id="output">جاهز...</pre>
+  </div>
+
+  <script>
+    const tg = window.Telegram.WebApp;
+    tg.expand();
+
+    let currentSessionId = null;
+
+    async function loadProjects() {
+      try {
+        const res = await fetch("/api/projects");
+        const data = await res.json();
+        if (!res.ok) return;
+        const select = document.getElementById("projectSelect");
+        select.innerHTML = '<option value="">-- اختر مشروعاً --</option>';
+        data.projects.forEach(p => {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = p.name;
+          select.appendChild(opt);
+        });
+      } catch (e) {}
+    }
+
+    async function loadProjectFiles() {
+      const pid = document.getElementById("projectSelect").value;
+      const deleteBtn = document.getElementById("deleteBtn");
+      if (!pid) {
+        document.getElementById("runCard").style.display = "none";
+        deleteBtn.style.display = "none";
+        return;
+      }
+      currentSessionId = pid;
+      deleteBtn.style.display = "block";
+      const res = await fetch(`/api/projects/${pid}/files`);
+      const data = await res.json();
+      const fileSelect = document.getElementById("fileSelect");
+      fileSelect.innerHTML = "";
+      (data.files || []).forEach(f => {
+        const opt = document.createElement("option");
+        opt.value = f;
+        opt.textContent = f;
+        fileSelect.appendChild(opt);
+      });
+      document.getElementById("runCard").style.display = "block";
+    }
+
+    async function uploadZip() {
+      const fileInput = document.getElementById("zipInput");
+      const output = document.getElementById("output");
+      if (!fileInput.files.length) {
+        output.textContent = "يرجى اختيار ملف ZIP أولاً.";
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append("file", fileInput.files[0]);
+
+      output.textContent = "جاري الرفع وفك الضغط والحفظ في TiDB...";
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "فشل الرفع");
+
+        currentSessionId = data.session_id;
+        const select = document.getElementById("fileSelect");
+        select.innerHTML = "";
+        data.files.forEach(f => {
+          const opt = document.createElement("option");
+          opt.value = f;
+          opt.textContent = f;
+          select.appendChild(opt);
+        });
+
+        document.getElementById("runCard").style.display = "block";
+        document.getElementById("deleteBtn").style.display = "block";
+        output.textContent = "تم الحفظ بنجاح! عدد الملفات: " + data.files.length;
+        await loadProjects();
+        document.getElementById("projectSelect").value = currentSessionId;
+      } catch (err) {
+        output.textContent = "خطأ: " + err.message;
+      }
+    }
+
+    async function deleteCurrentProject() {
+      if (!currentSessionId) return;
+      const output = document.getElementById("output");
+      try {
+        const res = await fetch(`/api/projects/${currentSessionId}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "فشل الحذف");
+        currentSessionId = null;
+        document.getElementById("runCard").style.display = "none";
+        document.getElementById("deleteBtn").style.display = "none";
+        output.textContent = "تم حذف المشروع بنجاح.";
+        await loadProjects();
+      } catch (err) {
+        output.textContent = "خطأ: " + err.message;
+      }
+    }
+
+    async function runCode() {
+      const entrypoint = document.getElementById("fileSelect").value;
+      const output = document.getElementById("output");
+      output.textContent = "جاري سحب الملفات وتشغيل الكود...";
+
+      try {
+        const res = await fetch("/api/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: currentSessionId, entrypoint })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "فشل التشغيل");
+        output.textContent = data.output || "(لا توجد مخرجات)";
+      } catch (err) {
+        output.textContent = "خطأ: " + err.message;
+      }
+    }
+
+    loadProjects();
+  </script>
+</body>
+</html>
